@@ -8,10 +8,6 @@ from .config import CFG
 from .utils.logging import setup_logging
 from .llm.graph import app, generate_answer_from_plaintext
 from .llm.memory import init_memory, save_message
-from .llm.prompts import IMAGE_PROMPT_PREFIX, AUDIO_PROMPT_PREFIX
-from .media.image import download_image, ocr_image
-from .media.audio import transcribe_voice
-
 setup_logging(CFG.LOG_LEVEL)
 
 
@@ -25,57 +21,72 @@ async def main() -> None:
     )
     dp = Dispatcher()
 
-    @dp.message(F.text == "/start", flags={"block": True})
-    async def cmd_start(msg: Message) -> None:
-        await msg.answer("Привет! Я помню контекст диалога в пределах окна модели. Пиши :)")
-
-    # Текст -> граф с памятью
+    # Обработка всех текстовых сообщений (кроме сообщений от администратора)
     @dp.message(F.text & ~F.via_bot, flags={"block": True})
     async def handle_text(msg: Message) -> None:
         chat_id = str(msg.chat.id)
+        user_name = msg.from_user.first_name or "Пользователь"
+        chat_type = msg.chat.type
+        
+        logging.info(f"📨 Message received:")
+        logging.info(f"   From: {user_name} (ID: {msg.from_user.id})")
+        logging.info(f"   Chat: {chat_id} (Type: {chat_type})")
+        logging.info(f"   Text: {msg.text[:100]}...")
+        
         try:
-            result = await app.ainvoke({"chat_id": chat_id, "user_text": msg.text.strip(), "answer": ""})
+            result = await app.ainvoke({
+                "chat_id": chat_id, 
+                "user_text": msg.text.strip(), 
+                "answer": ""
+            })
+            
             await msg.answer(result["answer"])
-        except Exception:
-            logging.exception("LLM error (text)")
-            await msg.answer("Не смог сгенерировать ответ. Попробуй ещё.")
+            logging.info(f"✅ Response sent to {user_name} in {chat_type}")
+            
+        except Exception as e:
+            logging.exception(f"❌ LLM error for {user_name}: {e}")
+            await msg.answer("Извините, произошла ошибка при обработке вашего сообщения. Попробуйте ещё раз.")
 
-    # Фото
-    @dp.message(F.photo | (F.document & F.document.mime_type.startswith("image/")), flags={"block": True})
-    async def handle_image(msg: Message) -> None:
+    # Обработка business_message для Telegram Business (кроме сообщений от администратора)
+    @dp.business_message(F.text & (F.from_user.id != CFG.ADMIN_ID), flags={"block": True})
+    async def handle_business_text(msg: Message) -> None:
         chat_id = str(msg.chat.id)
+        user_name = msg.from_user.first_name or "Пользователь"
+        chat_type = msg.chat.type
+        logging.info(f"📨 Business message from {user_name}: {msg.text[:100]}...")
+        
         try:
-            file_id = msg.document.file_id if msg.document else msg.photo[-1].file_id
-            img_path = await download_image(bot, file_id)
-            ocr_text = ocr_image(img_path)
+            # Получаем ответ от OpenAI
+            result = await app.ainvoke({
+                "chat_id": chat_id, 
+                "user_text": msg.text.strip(), 
+                "answer": ""
+            })
+            
+            # Отправляем ответ
+            await msg.answer(result["answer"])
+            
+            logging.info(f"✅ Business response sent to {user_name}")
+            
+        except Exception as e:
+            logging.exception(f"❌ Error processing business message from {user_name}: {e}")
+            await msg.answer("Извините, произошла ошибка при обработке вашего сообщения. Попробуйте ещё раз.")
 
-            caption = (msg.caption or "").strip()
-            prompt = IMAGE_PROMPT_PREFIX.format(ocr=ocr_text or "(пусто)", caption=caption or "(нет)")
+    # Обработка медиа-файлов (простое уведомление)
+    @dp.message(F.photo | F.document | F.voice | F.audio | F.video, flags={"block": True})
+    async def handle_media(msg: Message) -> None:
+        chat_type = msg.chat.type
+        logging.info(f"📎 Media message in {chat_type} chat {msg.chat.id}")
+        await msg.answer("Я пока работаю только с текстовыми сообщениями. Пожалуйста, опишите вашу проблему текстом.")
 
-            # ответ с учётом истории
-            answer = await generate_answer_from_plaintext(chat_id, prompt)
-            await msg.answer(answer)
-        except Exception:
-            logging.exception("Image handling error")
-            await msg.answer("Не получилось обработать изображение. Попробуй прислать как файл.")
-
-    # Голос / Аудио
-    @dp.message(F.voice | F.audio, flags={"block": True})
-    async def handle_voice(msg: Message) -> None:
-        chat_id = str(msg.chat.id)
-        try:
-            file_id = msg.voice.file_id if msg.voice else msg.audio.file_id
-            transcript = await transcribe_voice(bot, file_id)
-            if not transcript:
-                await msg.answer("Не удалось распознать речь. Проверь FFmpeg/Whisper и попробуй ещё.")
-                return
-
-            prompt = AUDIO_PROMPT_PREFIX.format(transcript=transcript)
-            answer = await generate_answer_from_plaintext(chat_id, prompt)
-            await msg.answer(answer)
-        except Exception:
-            logging.exception("Audio handling error")
-            await msg.answer("Не получилось обработать голос. Проверь FFmpeg и попробуй ещё.")
+    # Обработчик для всех остальных сообщений (для отладки)
+    @dp.message(flags={"block": True})
+    async def handle_any_message(msg: Message) -> None:
+        chat_type = msg.chat.type
+        logging.info(f"🔍 Any message in {chat_type} chat {msg.chat.id}")
+        logging.info(f"   Message type: {type(msg).__name__}")
+        logging.info(f"   Content type: {msg.content_type}")
+        logging.info(f"   From: {msg.from_user.first_name if msg.from_user else 'Unknown'}")
 
     logging.info("Starting bot polling…")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

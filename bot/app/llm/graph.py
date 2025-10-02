@@ -1,7 +1,7 @@
 from typing import TypedDict, List, Tuple
 from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
-from langchain_mistralai import ChatMistralAI
+from langchain_openai import ChatOpenAI
 
 from ..config import CFG
 from .prompts import SYSTEM_PROMPT
@@ -12,8 +12,8 @@ class GraphState(TypedDict):
     user_text: str
     answer: str
 
-_llm = ChatMistralAI(
-    api_key=CFG.MISTRAL_API_KEY,
+_llm = ChatOpenAI(
+    api_key=CFG.OPENAI_API_KEY,
     model=CFG.MODEL,
     temperature=0.3,
     max_tokens=CFG.MAX_OUTPUT_TOKENS,
